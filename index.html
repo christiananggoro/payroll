@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Payroll Receipt</title>
+<meta name="claude:search" content="A payroll receipt (pay slip) maker. Pick a month and employee, add pay items and deductions, attach a transfer proof image, and save an A5 PDF.">
+<style>
+:root{--bg:#f4f2ee;--card:#fff;--ink:#222;--mut:#666;--line:#ccc;--acc:#7a4a22;--on:#fff;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#171513;--card:#23201d;--ink:#eee;--mut:#aaa;--line:#494440;--acc:#e0a774;--on:#1b1512;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#171513;--card:#23201d;--ink:#eee;--mut:#aaa;--line:#494440;--acc:#e0a774;--on:#1b1512;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main{max-width:620px;margin:auto;padding:16px}
+h1{font-size:22px;margin:4px 0}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:12px 0}
+label{display:block;color:var(--mut);font-size:13px;margin:6px 0 2px}
+input,select,button{font:inherit;width:100%;padding:8px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink);min-width:0}
+button{cursor:pointer}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.item{border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:10px}
+.line{display:flex;justify-content:space-between;align-items:center;margin-top:6px}
+.line button{width:auto;padding:3px 10px}
+#grand{font-size:22px;font-weight:700;color:var(--acc)}
+#go{background:var(--acc);color:var(--on);font-weight:700;border:0;padding:12px}
+img{max-width:100%;max-height:220px;margin-top:8px;display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>Payroll Receipt</h1>
+<div id="date"></div>
+<section>
+<label for="biz">Business name (shown on receipt)</label><input id="biz">
+<div class="row"><div><label for="month">Payroll month</label><select id="month"></select></div>
+<div><label for="year">Year</label><select id="year"></select></div></div>
+<label for="name">Employee name (pick or type)</label><input id="name" list="names" autocomplete="off"><datalist id="names"></datalist>
+</section>
+<section>
+<div id="items"></div>
+<button id="add">+ Add item</button>
+<div class="line"><span>Grand total</span><span id="grand"></span></div>
+</section>
+<section>
+<label for="proof">Bank transfer proof (image)</label><input type="file" id="proof" accept="image/*">
+<img id="preview" alt="Transfer proof preview">
+</section>
+<button id="go">Save PDF (A5)</button>
+<p id="msg" role="status"></p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const M=['January','February','March','April','May','June','July','August','September','October','November','December'];
+const rp=n=>(n<0?'- ':'')+'Rp '+Math.abs(Math.round(n)).toLocaleString('id-ID');
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
+const store=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+const now=new Date();
+const today=()=>{const d=new Date();return d.getDate()+' '+M[d.getMonth()]+' '+d.getFullYear()};
+$('date').textContent='Issued: '+today();
+M.forEach((m,i)=>$('month').add(new Option(m,i)));
+for(let y=now.getFullYear()-1;y<=now.getFullYear()+1;y++)$('year').add(new Option(y,y));
+/* default: previous month */
+const prev=new Date(now.getFullYear(),now.getMonth()-1,1);
+$('month').value=prev.getMonth();$('year').value=prev.getFullYear();
+$('biz').value=load('biz','');
+let names=load('names',[]);
+const fillNames=()=>$('names').replaceChildren(...names.map(n=>new Option(n,n)));
+fillNames();
+
+function addItem(){
+  const d=document.createElement('div');d.className='item';
+  d.innerHTML=`<div class="row"><select class="t" aria-label="Type"><option>Salary</option><option>Shift</option><option>Bonus</option><option>Extra</option><option>Deduction</option><option>Other</option></select><input class="d" placeholder="Note (optional)"></div>
+  <div class="row"><div><label>Quantity</label><input class="q" type="number" min="0" step="any" value="1"></div><div><label>Amount each (Rp)</label><input class="a" inputmode="numeric" placeholder="0"></div></div>
+  <div class="line"><strong class="s"></strong><button class="x">Remove</button></div>`;
+  d.querySelector('.x').onclick=()=>{d.remove();calc()};
+  d.querySelector('.a').oninput=e=>{const v=e.target.value.replace(/\D/g,'');e.target.value=v?Number(v).toLocaleString('id-ID'):'';};
+  d.addEventListener('input',calc);
+  $('items').append(d);calc();
+}
+function rows(){
+  return [...document.querySelectorAll('.item')].map(d=>{
+    const type=d.querySelector('.t').value,q=Number(d.querySelector('.q').value)||0,a=Number(d.querySelector('.a').value.replace(/\D/g,''))||0;
+    return{d,type,note:d.querySelector('.d').value.trim(),q,a,total:q*a*(type==='Deduction'?-1:1)};
+  });
+}
+function calc(){
+  let g=0;rows().forEach(r=>{g+=r.total;r.d.querySelector('.s').textContent=rp(r.total)});
+  $('grand').textContent=rp(g);return g;
+}
+$('add').onclick=addItem;addItem();
+
+let proof=null;
+$('proof').onchange=e=>{
+  const f=e.target.files[0];proof=null;$('preview').style.display='none';$('msg').textContent='';
+  if(!f)return;
+  const fail=()=>$('msg').textContent='Could not read that image. Try a JPG or PNG (or a screenshot).';
+  const r=new FileReader();r.onerror=fail;
+  r.onload=()=>{const i=new Image();i.onerror=fail;i.onload=()=>{
+    const s=Math.min(1,1600/Math.max(i.width,i.height)),c=document.createElement('canvas');
+    c.width=i.width*s;c.height=i.height*s;
+    const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(i,0,0,c.width,c.height);
+    proof={url:c.toDataURL('image/jpeg',.85),w:c.width,h:c.height};
+    $('preview').src=proof.url;$('preview').style.display='block';
+  };i.src=r.result};
+  r.readAsDataURL(f);
+};
+
+function makePdf(name,list){
+  const doc=new jspdf.jsPDF({unit:'mm',format:'a5'}),L=10,R=138,B=198;
+  let y=16;
+  const font=(size,bold)=>{doc.setFontSize(size);doc.setFont('helvetica',bold?'bold':'normal')};
+  const biz=$('biz').value.trim();
+  if(biz){font(14,true);const t=doc.splitTextToSize(biz,128);doc.text(t,L,y);y+=t.length*6}
+  font(11,true);doc.text('PAYROLL RECEIPT',L,y);y+=7;
+  font(9);
+  [['Issued',today()],['Period',M[$('month').value]+' '+$('year').value],['Employee',name]].forEach(([k,v])=>{
+    const t=doc.splitTextToSize(v,105);doc.text(k,L,y);doc.text(t,L+22,y);y+=t.length*4.5});
+  const head=()=>{doc.line(L,y,R,y);y+=5;font(9,true);doc.text('Item',L,y);doc.text('Qty',76,y,{align:'right'});doc.text('Each',106,y,{align:'right'});doc.text('Total',R,y,{align:'right'});y+=2;doc.line(L,y,R,y);y+=5;font(9)};
+  y+=2;head();
+  list.forEach(r=>{
+    const t=doc.splitTextToSize(r.type+(r.note?' - '+r.note:''),56);
+    if(y+t.length*4.5>B){doc.addPage();y=14;head()}
+    doc.text(t,L,y);doc.text(String(r.q),76,y,{align:'right'});doc.text(rp(r.a),106,y,{align:'right'});doc.text(rp(r.total),R,y,{align:'right'});
+    y+=t.length*4.5+1;
+  });
+  if(y+12>B){doc.addPage();y=14}
+  doc.line(L,y,R,y);y+=7;font(12,true);doc.text('GRAND TOTAL',L,y);doc.text(rp(calc()),R,y,{align:'right'});y+=10;
+  if(proof){
+    if(B-y<70){doc.addPage();y=14}
+    font(9,true);doc.text('Bank transfer proof',L,y);y+=3;
+    const s=Math.min(128/proof.w,(B-y)/proof.h),w=proof.w*s,h=proof.h*s;
+    doc.addImage(proof.url,'JPEG',(148-w)/2,y,w,h);
+  }
+  return doc;
+}
+
+$('go').onclick=async()=>{
+  const say=t=>$('msg').textContent=t;
+  const name=$('name').value.trim(),list=rows().filter(r=>r.total!==0);
+  if(!name)return say('Add the employee name first.');
+  if(!list.length)return say('Add at least one item with an amount.');
+  if(!proof&&$('proof').files.length)return say('The image is not ready or could not be read. Check the preview.');
+  if(!window.jspdf)return say('The PDF tool did not load. Check your internet and reload.');
+  if(!names.includes(name)){names.push(name);names.sort();store('names',names);fillNames()}
+  store('biz',$('biz').value.trim());
+  try{
+    const doc=makePdf(name,list);
+    const filename='Payroll_'+name.replace(/[^\p{L}\p{N}]+/gu,'-')+'_'+M[$('month').value]+'-'+$('year').value+'.pdf';
+    if(window.claude&&window.claude.use){
+      const dl=await window.claude.use('downloads');
+      if(!dl)return say('Saving is not available in this view. Open the app from your own Claude account.');
+      await dl.save({filename,data:doc.output('blob')});
+    }else doc.save(filename);
+    say(proof?'PDF ready: '+filename:'PDF ready (no transfer proof attached): '+filename);
+  }catch(e){say('The PDF was not saved. Press the button to try again.')}
+};
+</script>
+</body>
+</html>
